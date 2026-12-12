@@ -1,0 +1,191 @@
+name: Bump shookshok
+
+# Opens a pull request that bumps Casks/shookshok.rb when a newer
+# djqanrudgns12/screen-ink release ships an Apple Silicon DMG
+# (Shookshok_<version>_aarch64.dmg). Releases without a DMG (Windows-only)
+# never reach this workflow: the cask's livecheck block skips them.
+#
+# Opening the pull request needs Settings > Actions > General >
+# Workflow permissions > "Allow GitHub Actions to create and approve pull
+# requests" to be turned on for this repository.
+#
+# GitHub pauses scheduled workflows in a public repository after 60 days
+# without activity (it emails the owner first). Run it once by hand
+# (Actions > Bump shookshok > Run workflow) to switch it back on.
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check and validate only; do not push a branch or open a pull request
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - Casks/**
+      - .github/workflows/bump-shookshok.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-shookshok-${{ github.event_name == 'pull_request' && github.ref || 'default' }}
+  cancel-in-progress: false
+
+env:
+  CASK: djqanrudgns12/tap/shookshok
+  CASK_FILE: Casks/shookshok.rb
+  UPSTREAM: djqanrudgns12/screen-ink
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  # Pull requests only validate; a manual run can opt in to the same.
+  DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+
+jobs:
+  bump:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Set up Homebrew
+        # Checks this tap out into the workspace and trusts it.
+        uses: Homebrew/actions/setup-homebrew@main
+        with:
+          stable: true
+
+      - name: Check for a newer DMG
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          json="$(brew livecheck --json --cask "$CASK")"
+          echo "$json"
+          current="$(jq -r '.[0].version.current // empty' <<<"$json")"
+          latest="$(jq -r '.[0].version.latest // empty' <<<"$json")"
+          outdated="$(jq -r '.[0].version.outdated // false' <<<"$json")"
+          if [[ -z "$current" || -z "$latest" ]]; then
+            echo "::error::brew livecheck returned no version for $CASK."
+            exit 1
+          fi
+
+          if [[ "$outdated" != "true" ]]; then
+            echo "::notice::$CASK $current is current: no newer release has an Apple Silicon DMG (newest found: $latest)."
+            echo "bump=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$latest" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "::error::Unexpected version from livecheck: $latest"
+            exit 1
+          fi
+
+          asset="Shookshok_${latest}_aarch64.dmg"
+          digest="$(gh release view "v$latest" -R "$UPSTREAM" --json assets \
+            --jq ".assets[] | select(.name == \"$asset\") | (.digest // \"none\")")"
+          if [[ -z "$digest" ]]; then
+            echo "::error::Release v$latest of $UPSTREAM has no $asset."
+            exit 1
+          fi
+
+          if [[ "$digest" == "none" ]]; then
+            # Assets uploaded before GitHub started recording digests: hash the file.
+            gh release download "v$latest" -R "$UPSTREAM" -p "$asset" -D "$RUNNER_TEMP" --clobber
+            sha256="$(shasum -a 256 "$RUNNER_TEMP/$asset" | cut -d' ' -f1)"
+            source="computed from the downloaded DMG"
+          else
+            sha256="${digest#sha256:}"
+            source="GitHub asset digest"
+          fi
+          if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected digest for $asset: $digest"
+            exit 1
+          fi
+
+          echo "::notice::$CASK $current -> $latest ($asset, sha256 $sha256: $source)."
+          {
+            echo "bump=true"
+            echo "current=$current"
+            echo "version=$latest"
+            echo "sha256=$sha256"
+            echo "source=$source"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Update the cask
+        if: steps.check.outputs.bump == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          SHA256: ${{ steps.check.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          perl -pi -e '
+            s/^  version "[^"]*"$/  version "$ENV{VERSION}"/;
+            s/^  sha256 "[0-9a-f]{64}"$/  sha256 "$ENV{SHA256}"/;
+          ' "$CASK_FILE"
+          if ! grep -qx "  version \"$VERSION\"" "$CASK_FILE" ||
+             ! grep -qx "  sha256 \"$SHA256\"" "$CASK_FILE"; then
+            echo "::error::Could not rewrite version and sha256 in $CASK_FILE."
+            exit 1
+          fi
+          git diff
+
+      - name: brew style
+        if: steps.check.outputs.bump == 'true' || github.event_name != 'schedule'
+        run: brew style --cask "$CASK"
+
+      - name: brew audit
+        if: steps.check.outputs.bump == 'true' || github.event_name != 'schedule'
+        run: brew audit --cask --strict --online "$CASK"
+
+      - name: Verify the DMG checksum
+        if: steps.check.outputs.bump == 'true'
+        run: brew fetch --cask --force "$CASK"
+
+      - name: Open a pull request
+        if: steps.check.outputs.bump == 'true' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          VERSION: ${{ steps.check.outputs.version }}
+          SHA256: ${{ steps.check.outputs.sha256 }}
+          SOURCE: ${{ steps.check.outputs.source }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          branch="bump-shookshok-$VERSION"
+
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            pr="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$branch" --state all \
+              --json state,url --jq '.[0] | "\(.state) \(.url)"')"
+            echo "::notice::Branch $branch already exists (${pr:-no pull request}). Delete the branch to let this workflow open a new pull request."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "shookshok $VERSION" -- "$CASK_FILE"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+
+          body="$(cat <<EOF
+          Bumps \`shookshok\` from $CURRENT to $VERSION: [screen-ink v$VERSION](https://github.com/$UPSTREAM/releases/tag/v$VERSION).
+
+          - DMG: \`Shookshok_${VERSION}_aarch64.dmg\`
+          - sha256: \`$SHA256\` ($SOURCE)
+
+          Checked in [this workflow run]($RUN_URL) before opening: \`brew style\`, \`brew audit --cask --strict --online\`, and \`brew fetch\` (download + checksum). Pull requests opened by GitHub Actions do not start other workflows, so no checks appear below.
+          EOF
+          )"
+          if ! gh pr create -R "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" \
+            --title "shookshok $VERSION" --body "$body"; then
+            git push origin --delete "$branch" || true
+            echo "::error::Could not open the pull request. If GitHub says Actions may not create pull requests, turn on Settings > Actions > General > Workflow permissions > \"Allow GitHub Actions to create and approve pull requests\", then run this workflow again."
+            exit 1
+          fi
