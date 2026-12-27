@@ -35,7 +35,7 @@ The cask points at the newest release that has an Apple Silicon DMG (`Shookshok_
 
 ### 자동 / Automatic
 
-[`bump-shookshok.yml`](.github/workflows/bump-shookshok.yml) runs every 6 hours (and from **Actions › Bump shookshok › Run workflow**). When `brew livecheck` finds a newer release with an Apple Silicon DMG, it sets `version` and `sha256` (the GitHub asset digest of the DMG), runs `brew style`, `brew audit --cask --strict --online` and `brew fetch` (checksum), and opens a pull request `shookshok <version>` to review and merge. Releases without a DMG are skipped. A manual run with **dry_run** checks without opening anything; pull requests that touch the cask get the same checks.
+[`bump-shookshok.yml`](.github/workflows/bump-shookshok.yml) runs every 6 hours (and from **Actions › Bump shookshok › Run workflow**). When `brew livecheck` finds a newer release with an Apple Silicon DMG, it sets `version` and `sha256` (the GitHub asset digest of the DMG), runs `brew style`, `brew audit --cask --strict --online` and `brew fetch` (checksum), and opens a pull request `shookshok <version>` to review and merge. Releases without a DMG are skipped. The version check runs on Linux; the macOS job, which can wait a long time for a runner, starts only when there is a bump to make or something to validate. A manual run with **dry_run** checks without opening anything; pull requests that touch the cask get the same checks.
 
 - One-time setting: **Settings › Actions › General › Workflow permissions › Allow GitHub Actions to create and approve pull requests** must be on, or the run fails at the last step.
 - If a `bump-shookshok-<version>` branch already exists (for example a closed pull request), the workflow leaves it alone. Delete the branch to let it try again.
