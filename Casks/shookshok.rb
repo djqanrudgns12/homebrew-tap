@@ -1,6 +1,6 @@
 cask "shookshok" do
-  version "2.1.8"
-  sha256 "8addb21f64fa5086da6725687c979f8f3c0e29a2ecb1ca3bf3fea9e2cfe0e1b9"
+  version "2.1.11"
+  sha256 "71695f84bf452178b2e9d868f029d850e54a6e81b812e64d88817308d805a25d"
 
   url "https://github.com/djqanrudgns12/screen-ink/releases/download/v#{version}/Shookshok_#{version}_aarch64.dmg"
   name "ShookShok"
